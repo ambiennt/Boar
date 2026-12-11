@@ -354,6 +354,12 @@ public class ItemUseTracker {
 
         if (!sentCharged) {
             this.pendingCrossbowUnload = latestUpdate;
+
+            // If both `heldItem` and `sentItem` show an unloaded crossbow with the same quick charge level, either stack gives the same charge duration.
+            // If the levels differ, fall back to the acknowledged level unless the stack in the client's use transaction matches `sentItem` since that's evidence the client saw the update.
+            if ((matchedUpdate == null) && !hasChargedProjectile(heldItem)) {
+                return heldItem;
+            }
         }
         return sentItem;
     }
