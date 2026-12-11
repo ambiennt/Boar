@@ -7,6 +7,7 @@ import ac.boar.anticheat.compensated.cache.container.impl.PlayerContainerCache;
 import ac.boar.anticheat.data.ItemUseTracker;
 import ac.boar.anticheat.data.enchantment.Enchantment;
 import ac.boar.anticheat.data.inventory.ItemCache;
+import ac.boar.anticheat.data.inventory.PendingHotbarUpdates;
 import ac.boar.anticheat.data.inventory.SlotSnapshot;
 import ac.boar.anticheat.player.BoarPlayer;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -45,6 +46,7 @@ public class CompensatedInventory {
 
     public int heldItemSlot;
 
+    public final PendingHotbarUpdates pendingHotbarUpdates = new PendingHotbarUpdates();
     public final PlayerContainerCache inventoryContainer = new PlayerContainerCache(this);
     public final ContainerCache offhandContainer = new ContainerCache(this, (byte) ContainerId.OFFHAND, ContainerType.INVENTORY, null, -1L);
     public final ContainerCache armorContainer = new ArmorContainerCache(this);

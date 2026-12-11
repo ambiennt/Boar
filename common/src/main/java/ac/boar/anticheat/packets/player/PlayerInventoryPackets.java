@@ -5,9 +5,6 @@ import ac.boar.anticheat.ack.types.ContainerOpenAck;
 import ac.boar.anticheat.ack.types.CraftingDataAck;
 import ac.boar.anticheat.ack.types.CreativeContentAck;
 import ac.boar.anticheat.ack.types.HotbarSlotAck;
-import ac.boar.anticheat.ack.types.InventoryContentAck;
-import ac.boar.anticheat.ack.types.InventorySlotAck;
-import ac.boar.anticheat.ack.types.ItemStackResponseAck;
 import ac.boar.anticheat.ack.types.UpdateTradeAck;
 import ac.boar.anticheat.compensated.CompensatedInventory;
 import ac.boar.anticheat.check.impl.inventory.Inventory;
@@ -27,7 +24,6 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.TransferItemStackRequestAction;
 import org.cloudburstmc.protocol.bedrock.packet.*;
 
-import java.util.ArrayList;
 
 public class PlayerInventoryPackets implements PacketListener {
     @Override
@@ -137,9 +133,9 @@ public class PlayerInventoryPackets implements PacketListener {
             case UpdateTradePacket packet when packet.getPlayerUniqueEntityId() == player.runtimeEntityId && packet.getContainerType() == ContainerType.TRADE -> {
                 player.sendLatencyStack(new UpdateTradeAck((byte) packet.getContainerId(), packet.getContainerType(), packet.getOffers(), packet.getTraderUniqueEntityId()));
             }
-            case InventorySlotPacket packet -> player.sendLatencyStack(new InventorySlotAck(packet.getContainerId(), packet.getSlot(), packet.getItem(), packet.getStorageItem()));
-            case InventoryContentPacket packet -> player.sendLatencyStack(new InventoryContentAck(packet.getContainerId(), packet.getContents(), packet.getStorageItem()));
-            case ItemStackResponsePacket packet -> player.sendLatencyStack(new ItemStackResponseAck(new ArrayList<>(packet.getEntries())));
+            case InventorySlotPacket packet -> player.sendLatencyStack(inventory.pendingHotbarUpdates.record(packet));
+            case InventoryContentPacket packet -> player.sendLatencyStack(inventory.pendingHotbarUpdates.record(packet));
+            case ItemStackResponsePacket packet -> player.sendLatencyStack(inventory.pendingHotbarUpdates.record(packet));
             case PlayerHotbarPacket packet when packet.getContainerId() == inventory.inventoryContainer.getId() && packet.isSelectHotbarSlot() -> {
                 final int slot = packet.getSelectedHotbarSlot();
                 if (slot >= 0 && slot < 9) {

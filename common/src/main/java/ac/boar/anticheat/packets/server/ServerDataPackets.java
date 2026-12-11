@@ -116,6 +116,7 @@ public class ServerDataPackets implements PacketListener {
                     return;
                 }
 
+                final var previousFlags = player.lastServerFlags;
                 final Set<EntityFlag> flagsCopy;
                 Boolean swimming = null;
                 if (flags != null) {
@@ -147,6 +148,12 @@ public class ServerDataPackets implements PacketListener {
                             + " swimming=" + swimming + " flags=" + flagsCopy
                             + " width=" + width + " height=" + height + " scale=" + scale);
                 }
+
+                if (flagsCopy != null) {
+                    final boolean wasUsing = (previousFlags != null) && Boolean.TRUE.equals(previousFlags.get(EntityFlag.USING_ITEM));
+                    player.getItemUseTracker().onServerUseFlagSent(acknowledgment, wasUsing);
+                }
+
                 player.queueAcknowledgment(acknowledgment);
             }
             case UpdateAttributesPacket packet when packet.getRuntimeEntityId() != player.runtimeEntityId -> {

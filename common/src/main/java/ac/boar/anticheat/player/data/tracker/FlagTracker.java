@@ -59,8 +59,14 @@ public final class FlagTracker {
         }
 
 //        System.out.println("Metadata using: " + flags.contains(EntityFlag.USING_ITEM));
-        boolean oldUsingItem = player.getItemUseTracker().getUsedItem() != ItemData.AIR || wasUsingFlag;
-        if (player.getItemUseTracker().isUseFromTransaction() && player.lastItemUseStateChangeTick >= sentTick) {
+        final ItemUseTracker itemUse = player.getItemUseTracker();
+        boolean oldUsingItem = (itemUse.getUsedItem() != ItemData.AIR) || wasUsingFlag;
+
+        // The server can clear `EntityFlag.USING_ITEM` for one use and set it again for the next.
+        // If Boar already saw the new start, acking the earlier stop shouldnt interrupt the use the client just started.
+        final boolean supersededStop = server && !this.has(EntityFlag.USING_ITEM) && itemUse.hasPendingUseConfirmation();
+
+        if (itemUse.isUseFromTransaction() && ((player.lastItemUseStateChangeTick >= sentTick) || supersededStop)) {
             this.set(EntityFlag.USING_ITEM, wasUsingFlag);
             return;
         }
@@ -69,16 +75,17 @@ public final class FlagTracker {
         if (this.has(EntityFlag.USING_ITEM)) {
 //            System.out.println("Wait for next tick: " + oldUsingItem);
             this.set(EntityFlag.USING_ITEM, oldUsingItem);
-            if (!oldUsingItem) {
-                player.getItemUseTracker().setDirtyUsing(ItemUseTracker.DirtyUsing.METADATA);
+            // An acknowledgment sent before the client released this use must not trigger a second release.
+            if (!oldUsingItem && itemUse.canUseItems() && (sentTick >= itemUse.getLastReleaseTransactionTick())) {
+                itemUse.setDirtyUsing(ItemUseTracker.DirtyUsing.METADATA);
 //                System.out.println("Dirty using metadata!");
             }
-        } else if (player.getItemUseTracker().getDirtyUsing() == ItemUseTracker.DirtyUsing.INVENTORY_TRANSACTION) {
+        } else if (itemUse.getDirtyUsing() == ItemUseTracker.DirtyUsing.INVENTORY_TRANSACTION) {
             this.set(EntityFlag.USING_ITEM, oldUsingItem);
         } else {
             // If the player send an inventory transaction packet then receive metadata update set using item to false right before next tick, then the
             // START_USING_ITEM should be ignored (bedrock is weird).
-            player.getItemUseTracker().setDirtyUsing(ItemUseTracker.DirtyUsing.NONE);
+            itemUse.setDirtyUsing(ItemUseTracker.DirtyUsing.NONE);
         }
     }
 

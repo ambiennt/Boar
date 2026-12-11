@@ -4,7 +4,6 @@ import ac.boar.anticheat.Boar;
 import ac.boar.anticheat.compensated.CompensatedInventory;
 import ac.boar.anticheat.compensated.cache.entity.EntityCache;
 import ac.boar.anticheat.data.InteractionResult;
-import ac.boar.anticheat.data.ItemUseTracker;
 import ac.boar.anticheat.data.block.BoarBlockState;
 import ac.boar.anticheat.data.inventory.BoarItemStack;
 import ac.boar.anticheat.data.inventory.ItemCache;
@@ -54,6 +53,16 @@ import java.util.Set;
 
 @RequiredArgsConstructor
 public final class ItemTransactionValidator {
+    private static final class ItemUseAction {
+        private static final int PLACE = 0;
+        private static final int USE = 1;
+    }
+
+    private static final class ItemReleaseAction {
+        private static final int RELEASE = 0;
+        private static final int USE = 1;
+    }
+
     private final BoarPlayer player;
 
     // Holds the reason of the last failed validation. Used for debug output when mitigations are off.
@@ -133,18 +142,24 @@ public final class ItemTransactionValidator {
                     return fail("ITEM_RELEASE: hotbar slot is invalid: " + packet.getHotbarSlot());
                 }
 
-                if (packet.getActionType() == 0 || packet.getActionType() == 1) {
-                    if (packet.getActionType() == 0 && player.compensatedInventory.inventoryContainer.getHeldItem().is(Items.TRIDENT)) {
-                        player.setDirtyRiptide(player.sinceTridentUse, player.compensatedInventory.inventoryContainer.getHeldItemData());
-                    }
+                final int action = packet.getActionType();
+                if ((action != ItemReleaseAction.RELEASE) && (action != ItemReleaseAction.USE)) {
+                    return fail("ITEM_RELEASE: unknown action: " + action);
+                }
 
-                    if (player.getFlagTracker().has(EntityFlag.USING_ITEM)) {
-                        itemUseDebug("released (action=" + packet.getActionType() + ")");
+                if (player.getFlagTracker().has(EntityFlag.USING_ITEM)) {
+                    itemUseDebug("released (action=" + action + ")");
+                }
+
+                final var itemUse = player.getItemUseTracker();
+                if (action == ItemReleaseAction.RELEASE) {
+                    if (inventory.inventoryContainer.getHeldItem().is(Items.TRIDENT)) {
+                        player.setDirtyRiptide(player.sinceTridentUse, inventory.inventoryContainer.getHeldItemData());
                     }
-                    player.getItemUseTracker().release();
-                    player.getItemUseTracker().setDirtyUsing(ItemUseTracker.DirtyUsing.NONE);
+                    itemUse.releaseFromTransaction();
                 } else {
-                    return fail("ITEM_RELEASE: unknown action: " + packet.getActionType());
+                    // Geyser only forwards `ItemReleaseAction.RELEASE` to Java.
+                    itemUse.releaseAndClearDirtyState();
                 }
             }
 
@@ -154,7 +169,7 @@ public final class ItemTransactionValidator {
                     return fail("ITEM_USE: hotbar slot is invalid: " + packet.getHotbarSlot());
                 }
 
-                final ItemData SD1 = inventory.inventoryContainer.getHeldItemData();
+                final ItemData cachedHeldItem = inventory.inventoryContainer.getHeldItemData();
                 boolean noActions = packet.getActions().isEmpty();
                 if (!noActions) {
                     for (final InventoryActionData action : packet.getActions()) {
@@ -173,9 +188,8 @@ public final class ItemTransactionValidator {
                     }
                 }
 
-                final boolean emptyHandInteraction = isEmpty(SD1) && isEmpty(packet.getItemInHand());
-                if (noActions && !emptyHandInteraction && !isEmpty(SD1) && !validate(SD1, packet.getItemInHand())) {
-                    return fail("ITEM_USE: held item mismatch, heldSlot=" + inventory.heldItemSlot + ", predicted=" + describe(SD1) + ", claimed=" + describe(packet.getItemInHand()));
+                if (noActions && !isEmpty(cachedHeldItem) && !validate(cachedHeldItem, packet.getItemInHand())) {
+                    return fail("ITEM_USE: held item mismatch, heldSlot=" + inventory.heldItemSlot + ", predicted=" + describe(cachedHeldItem) + ", claimed=" + describe(packet.getItemInHand()));
                 }
 
                 float distance = player.position.toVector3f().distanceSquared(position.getX(), position.getY(), position.getZ());
@@ -194,7 +208,7 @@ public final class ItemTransactionValidator {
                 final BoarBlockState boarState = player.compensatedWorld.getBlockState(position, 0);
                 final Block block = boarState.block();
                 switch (packet.getActionType()) {
-                    case 0 -> { // TODO: Maybe... move this into a separate class?
+                    case ItemUseAction.PLACE -> { // TODO: Maybe... move this into a separate class?
                         if (packet.getItemInHand() == null) {
                             return true;
                         }
@@ -486,67 +500,8 @@ public final class ItemTransactionValidator {
                     }
 
                     // This seems to for things that is not related to block interact and only for item interaction.
-                    case 1 -> {
-                        // Debug: every click-air while we think the player is using an item, to see if the "done eating" click arrives and why it might not count.
-                        if (player.getFlagTracker().has(EntityFlag.USING_ITEM)) {
-                            final boolean matches = packet.getItemInHand() != null && validate(SD1, packet.getItemInHand());
-                            itemUseDebug("click-air while using: heldMatches=" + matches
-                                    + " finishing=" + (matches && player.getItemUseTracker().isFinishedConsuming(SD1))
-                                    + " elapsed=" + (player.getItemUseTracker().getUseStartTick() < 0 ? "?" : String.valueOf(player.tick - player.getItemUseTracker().getUseStartTick()))
-                                    + " claimed=" + describe(packet.getItemInHand()) + " predicted=" + describe(SD1)
-                                    + " using=" + describe(player.getItemUseTracker().getUsedItem()));
-                        }
-
-                        if (packet.getItemInHand() == null || !validate(SD1, packet.getItemInHand())) {
-                            // If for some reason we don't have an item here in Boar's inventory we'll inspect the client-authoritative item. Shouldn't cause
-                            // too many issues since it would result in a slow-down if anything with no benefits to a cheater.
-                            // TODO: Look into potential inventory bugs
-                            if (isEmpty(SD1) && !isEmpty(packet.getItemInHand())) {
-                                final BoarItemStack claimed = BoarItemStack.of(player.getSession(), packet.getItemInHand());
-                                if (claimed.item() != null) {
-                                    this.handleUseClick(packet.getItemInHand(), claimed.item());
-                                }
-                            }
-                            return true;
-                        }
-
-                        // Stop the slowdown since the client restarts it itself if it keeps using
-                        if (player.getItemUseTracker().isFinishedConsuming(SD1)) {
-                            itemUseDebug("finished consuming " + describe(SD1) + " after " + (player.tick - player.getItemUseTracker().getUseStartTick()) + " ticks");
-                            player.getItemUseTracker().release();
-                            player.getItemUseTracker().setDirtyUsing(ItemUseTracker.DirtyUsing.NONE);
-                            return true;
-                        }
-
-                        BoarItemStack item = BoarItemStack.of(player.getSession(), SD1);
-                        if (item.is(Items.FIREWORK_ROCKET) && player.getFlagTracker().has(EntityFlag.GLIDING)) {
-//                            player.glideBoostTicks = 20; // Latest geyser break this.
-                        }
-
-                        this.handleUseClick(SD1, item.item());
-
-                        List<LegacySetItemSlotData> legacySlots = packet.getLegacySlots();
-                        if (packet.getActions().size() == 1 && !legacySlots.isEmpty()) {
-                            if (packet.getHotbarSlot() != inventory.heldItemSlot) {
-                                break;
-                            }
-
-                            LegacySetItemSlotData slotData = legacySlots.get(0);
-                            if (slotData.getSlots().length == 0) {
-                                break;
-                            }
-
-                            int actualSlot = slotData.getSlots()[0];
-                            if (actualSlot < 0 || actualSlot >= inventory.armorContainer.getContainerSize()) {
-                                break;
-                            }
-
-                            if (slotData.getContainerId() == 6) {
-                                ItemData oldHotbar = inventory.inventoryContainer.getHeldItemData();
-                                inventory.inventoryContainer.set(packet.getHotbarSlot(), inventory.armorContainer.get(actualSlot));
-                                inventory.armorContainer.set(actualSlot, oldHotbar);
-                            }
-                        }
+                    case ItemUseAction.USE -> {
+                        this.handleUseInAir(packet, cachedHeldItem);
                     }
                 }
             }
@@ -658,12 +613,86 @@ public final class ItemTransactionValidator {
         return null;
     }
 
-    private void handleUseClick(final ItemData usedItem, final Item item) {
+    private void handleUseInAir(final InventoryTransactionPacket packet, final ItemData heldItem) {
+        final ItemData reportedItem = packet.getItemInHand();
+        final boolean matchesHeldItem = (reportedItem != null) && validate(heldItem, reportedItem);
+
+        // The client can start using a stack before its slot update is acknowledged.
+        final boolean useReportedItem = !matchesHeldItem && (isEmpty(heldItem) && !isEmpty(reportedItem));
+
+        final var itemUse = player.getItemUseTracker();
+        final boolean finished = (matchesHeldItem || useReportedItem) && itemUse.tryMarkConsumeClick(reportedItem);
+
+        // Debug: every click-air while we think the player is using an item, to see if the "done eating" click arrives and why it might not count.
+        if (player.getFlagTracker().has(EntityFlag.USING_ITEM)) {
+            itemUseDebug("click-air while using: heldMatches=" + matchesHeldItem
+                    + " finishing=" + finished
+                    + " startTick=" + itemUse.getUseStartTick() + " elapsed=" + itemUse.getElapsedUseTicks()
+                    + " claimed=" + describe(reportedItem) + " predicted=" + describe(heldItem)
+                    + " using=" + describe(itemUse.getUsedItem()));
+        }
+
+        if (finished) {
+            itemUseDebug("finished consuming " + describe(reportedItem) + " after " + itemUse.getElapsedUseTicks() + " ticks");
+            return;
+        }
+
+        if (!matchesHeldItem) {
+            // If for some reason we don't have an item here in Boar's inventory we'll inspect the client-authoritative item. Shouldn't cause
+            // too many issues since it would result in a slow-down if anything with no benefits to a cheater.
+            // TODO: Look into potential inventory bugs
+            if (useReportedItem) {
+                final BoarItemStack claimed = BoarItemStack.of(player.getSession(), reportedItem);
+                if (claimed.item() != null) {
+                    this.startUseIfIdle(reportedItem, claimed.item(), reportedItem);
+                }
+            }
+            return;
+        }
+
+        BoarItemStack item = BoarItemStack.of(player.getSession(), heldItem);
+        if (item.is(Items.FIREWORK_ROCKET) && player.getFlagTracker().has(EntityFlag.GLIDING)) {
+//            player.glideBoostTicks = 20; // Latest geyser break this.
+        }
+
+        this.startUseIfIdle(heldItem, item.item(), reportedItem);
+
+        this.applyLegacyArmorSwap(packet);
+    }
+
+    private void applyLegacyArmorSwap(final InventoryTransactionPacket packet) {
+        final CompensatedInventory inventory = player.compensatedInventory;
+
+        List<LegacySetItemSlotData> legacySlots = packet.getLegacySlots();
+        if (packet.getActions().size() == 1 && !legacySlots.isEmpty()) {
+            if (packet.getHotbarSlot() != inventory.heldItemSlot) {
+                return;
+            }
+
+            LegacySetItemSlotData slotData = legacySlots.get(0);
+            if (slotData.getSlots().length == 0) {
+                return;
+            }
+
+            int actualSlot = slotData.getSlots()[0];
+            if (actualSlot < 0 || actualSlot >= inventory.armorContainer.getContainerSize()) {
+                return;
+            }
+
+            if (slotData.getContainerId() == 6) {
+                ItemData oldHotbar = inventory.inventoryContainer.getHeldItemData();
+                inventory.inventoryContainer.set(packet.getHotbarSlot(), inventory.armorContainer.get(actualSlot));
+                inventory.armorContainer.set(actualSlot, oldHotbar);
+            }
+        }
+    }
+
+    private void startUseIfIdle(final ItemData usedItem, final Item item, final ItemData reportedItem) {
         if (player.getFlagTracker().has(EntityFlag.USING_ITEM)) {
             return;
         }
-        if (player.getItemUseTracker().startFromTransaction(usedItem, item)) {
-            itemUseDebug("started using " + describe(usedItem));
+        if (player.getItemUseTracker().startFromTransaction(usedItem, item, reportedItem)) {
+            itemUseDebug("started using " + describe(usedItem) + " reportedItem=" + describe(reportedItem));
         }
     }
 

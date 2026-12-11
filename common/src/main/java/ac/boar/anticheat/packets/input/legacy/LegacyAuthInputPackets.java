@@ -267,6 +267,8 @@ public class LegacyAuthInputPackets {
     }
 
     public static void processInputData(final BoarPlayer player) {
+        player.getItemUseTracker().resolvePendingConsumeClick(player.getInputData().contains(PlayerAuthInputData.START_USING_ITEM));
+
         if (!player.getFlagTracker().has(EntityFlag.USING_ITEM)) {
             player.sinceTridentUse = 0;
         }
@@ -335,7 +337,6 @@ public class LegacyAuthInputPackets {
                 }
 
                 case START_USING_ITEM -> {
-                    // We prefer to obtain the item use state only from transactions now (click-air starts, release/finish stops)
                     // This input can arrive after the client already let go (since PAI is end-of-tick), so it must not turn "using" back on
                     final ItemData itemData = player.compensatedInventory.inventoryContainer.getHeldItemData();
                     BoarItemStack itemStack = BoarItemStack.of(player.getSession(), itemData);

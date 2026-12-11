@@ -199,6 +199,8 @@ public final class BoarDefaultAcknowledgments {
         player.compensatedWorld.clearChunks();
         player.compensatedWorld.setDimension(ack.dimension());
         player.blockPlacements.clearPlacements();
+        // MCBE: `PlayerDimensionTransferer::playerStartChangeDimensionSuspendRegion` stops the player's item use.
+        player.getItemUseTracker().releaseAndClearDirtyState();
         player.getFlagTracker().clear();
         player.getFlagTracker().flying(false);
     }
@@ -461,7 +463,7 @@ public final class BoarDefaultAcknowledgments {
         }
         if (ack.flags() != null) {
             if (ack.flags().contains(EntityFlag.USING_ITEM)) {
-                player.getItemUseTracker().onServerUsingAcked(ack.sentTick());
+                player.getItemUseTracker().onServerUsingAcked(ack);
             }
             player.getFlagTracker().set(player, ack.flags(), ack.sentTick());
         }
@@ -504,11 +506,17 @@ public final class BoarDefaultAcknowledgments {
     }
 
     private static void handleUpdateAttributes(BoarPlayer player, UpdateAttributesAck ack) {
-        if (player.vehicleData != null) {
-            return;
-        }
-
         for (final AttributeData data : ack.attributes()) {
+            // Geyser can send zero health while `player.dead` is still false.
+            // -> Process health before the vehicle check so dying while mounted also clears item use
+            if (data.getName().equals("minecraft:health")) {
+                player.getItemUseTracker().onHealthUpdate(data.getValue());
+            }
+
+            if (player.vehicleData != null) {
+                continue;
+            }
+
             if (data.getName().equals("minecraft:movement")) {
                 player.clientNeedsMovementSpeedAttributeUpdate = false;
             }
@@ -627,7 +635,11 @@ public final class BoarDefaultAcknowledgments {
         if (ack.slot() < 0 || ack.slot() >= container.getContainerSize()) {
             return;
         }
-        container.set(ack.slot(), ack.item());
+        if (container == inv.inventoryContainer) {
+            player.getItemUseTracker().onInventoryUpdateAcknowledged(ack);
+        }
+
+        applyInventorySlot(inv, container, ack.slot(), ack.item(), true, ack.sendOrder());
     }
 
     private static void handleInventoryContent(BoarPlayer player, InventoryContentAck ack) {
@@ -655,11 +667,22 @@ public final class BoarDefaultAcknowledgments {
             return;
         }
 
+        if (container == inv.inventoryContainer) {
+            player.getItemUseTracker().onInventoryUpdateAcknowledged(ack);
+        }
+
         // Make sure we have enough slots for what the server is sending
         container.ensureSlots(ack.contents().size());
         final int limit = Math.min(ack.contents().size(), container.getContents().length);
         for (int i = 0; i < limit; i++) {
-            container.set(i, ack.contents().get(i), false);
+            applyInventorySlot(inv, container, i, ack.contents().get(i), false, ack.sendOrder());
+        }
+    }
+
+    private static void applyInventorySlot(final CompensatedInventory inv, final ContainerCache container, final int slot, final ItemData item, final boolean offset, final long sendOrder) {
+        container.set(slot, item, offset);
+        if ((container == inv.inventoryContainer) && (slot == inv.heldItemSlot)) {
+            inv.getPlayer().getItemUseTracker().onHeldItemAcknowledged(inv.inventoryContainer.getHeldItemCache(), sendOrder);
         }
     }
 
@@ -669,7 +692,7 @@ public final class BoarDefaultAcknowledgments {
             final List<SlotSnapshot> snapshots = inv.pendingRequests.remove(response.getRequestId());
             if (response.getResult() == ItemStackResponseStatus.OK) {
                 inv.rejectionStreak = 0;
-                applyResponseSlots(inv, response);
+                applyResponseSlots(inv, response, ack.sendOrder());
                 continue;
             }
             if (snapshots == null) {
@@ -704,7 +727,7 @@ public final class BoarDefaultAcknowledgments {
         }
     }
 
-    private static void applyResponseSlots(CompensatedInventory inv, ItemStackResponse response) {
+    private static void applyResponseSlots(CompensatedInventory inv, ItemStackResponse response, long sendOrder) {
         for (final ItemStackResponseContainer containerInfo : response.getContainers()) {
             final ContainerSlotType type = containerInfo.getContainerName() != null ?
                     containerInfo.getContainerName().getContainer() :
@@ -719,7 +742,7 @@ public final class BoarDefaultAcknowledgments {
                     continue;
                 }
                 if (slotInfo.getCount() <= 0) {
-                    cache.set(slot, ItemData.AIR);
+                    applyInventorySlot(inv, cache, slot, ItemData.AIR, true, sendOrder);
                     continue;
                 }
 
@@ -959,6 +982,7 @@ public final class BoarDefaultAcknowledgments {
         }
         // SERVER_SEARCHING is sent on death. SERVER_READY is sent once the client asked to respawn.
         player.dead = ack.state() == RespawnPacket.State.SERVER_SEARCHING;
+        player.getItemUseTracker().resetForRespawn();
     }
 
     private static void handleMovementCorrection(BoarPlayer player, MovementCorrectionAck ack) {
